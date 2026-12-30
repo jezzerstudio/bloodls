@@ -1,0 +1,350 @@
+namespace bloodls
+
+// bloodls: a tiny eza clone written in Blood (pre-alpha 0.0.28).
+// Colored directory listing with text icons, human sizes, modified
+// dates, and sorting by name, size, or date.
+
+pub struct Entry {
+    name: str,
+    kind: u8, // 0 file, 1 dir, 2 symlink, 3 other
+    size: u64,
+    modified_ns: i64,
+    mode: u16,
+}
+
+pub fn human(size: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if size < 1024u64 {
+        out.push_u64(size)
+        out.push_str(" B")
+        return out.to_str() ?? ""
+    }
+    let units: Vec<str> = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let value = size
+    let unit: u64 = 0u64
+    while value >= 1024u64 && unit < 6u64 {
+        value = value / 1024u64
+        unit += 1u64
+    }
+    let divisor: u64 = 1u64
+    let i: u64 = 0u64
+    while i < unit { divisor = divisor * 1024u64; i += 1u64 }
+    let tenths = (size * 10u64 + divisor / 2u64) / divisor
+    out.push_u64(tenths / 10u64)
+    out.push_str(".")
+    out.push_u64(tenths % 10u64)
+    out.push_str(" ")
+    out.push_str(units[unit - 1u64])
+    out.to_str() ?? ""
+}
+
+pub fn extension(name: str) -> str {
+    let bytes: [u8] = name
+    let i = bytes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if bytes[i] == 46u8 {
+            if i == 0u64 { return "" }
+            return std.text.ascii_lower_str(name[i + 1u64..name.len()].clone())
+        }
+        if bytes[i] == 47u8 { return "" }
+    }
+    ""
+}
+
+// Icon + color class for an entry, eza-style but plain text glyphs.
+pub fn icon(e: Entry) -> str {
+    if e.kind == 1u8 { return "▸" }
+    if e.kind == 2u8 { return "↪" }
+    if e.kind == 3u8 { return "?" }
+    let ext = extension(e.name)
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "svg" || ext == "webp" {
+        return "◧"
+    }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "ogg" { return "♪" }
+    if ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "mov" { return "▶" }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "7z" { return "▦" }
+    if ext == "md" || ext == "txt" || ext == "pdf" { return "≡" }
+    if ext == "blood" || ext == "rs" || ext == "py" || ext == "js" || ext == "ts" || ext == "c" || ext == "go" {
+        return "</>"
+    }
+    if e.mode & 73u16 != 0u16 { return "*" }
+    "•"
+}
+
+pub fn color_code(e: Entry) -> str {
+    if e.kind == 1u8 { return "\u{1b}[1;34m" }
+    if e.kind == 2u8 { return "\u{1b}[1;36m" }
+    if e.kind == 3u8 { return "\u{1b}[35m" }
+    let ext = extension(e.name)
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "svg" || ext == "webp"
+        || ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "mov" {
+        return "\u{1b}[35m"
+    }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "7z" {
+        return "\u{1b}[31m"
+    }
+    if e.mode & 73u16 != 0u16 { return "\u{1b}[1;32m" }
+    ""
+}
+
+pub fn mode_str(e: Entry) -> str {
+    let out = std.bytes.Bytes.new()
+    if e.kind == 1u8 { out.push_str("d") }
+    else if e.kind == 2u8 { out.push_str("l") }
+    else if e.kind == 3u8 { out.push_str("?") }
+    else { out.push_str("-") }
+    let bits: Vec<u16> = [256u16, 128u16, 64u16, 32u16, 16u16, 8u16, 4u16, 2u16, 1u16]
+    let chars: Vec<str> = ["r", "w", "x", "r", "w", "x", "r", "w", "x"]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        if e.mode & bits[i] != 0u16 { out.push_str(chars[i]) } else { out.push_str("-") }
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+pub fn pad_left(text: str, width: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = text.len()
+    while i < width { out.push_str(" "); i += 1u64 }
+    out.push_str(text)
+    out.to_str() ?? ""
+}
+
+pub fn date_str(modified_ns: i64) -> str {
+    let dt = std.time.utc(std.time.Timestamp { ns: modified_ns })
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.time.format_date(dt.date))
+    out.push_str(" ")
+    let time = std.time.format_time(dt.time)
+    if time.len() >= 5u64 {
+        out.push_str(time[0u64..5u64])
+    } else {
+        out.push_str(time)
+    }
+    out.to_str() ?? ""
+}
+
+pub fn sort_entries(mut entries: Vec<Entry>, sort_by: str, reverse: bool) {
+    entries.sort_by(|a, b| {
+        let ord = Ordering.Equal
+        if sort_by == "size" {
+            if a.size > b.size { ord = Ordering.Less }
+            else if a.size < b.size { ord = Ordering.Greater }
+        } else if sort_by == "date" {
+            if a.modified_ns > b.modified_ns { ord = Ordering.Less }
+            else if a.modified_ns < b.modified_ns { ord = Ordering.Greater }
+        } else {
+            // name: directories first, then case-insensitive name
+            if a.kind == 1u8 && b.kind != 1u8 { ord = Ordering.Less }
+            else if a.kind != 1u8 && b.kind == 1u8 { ord = Ordering.Greater }
+        }
+        if ord == Ordering.Equal {
+            let an = std.text.ascii_lower_str(a.name)
+            let bn = std.text.ascii_lower_str(b.name)
+            if an < bn { ord = Ordering.Less }
+            else if an > bn { ord = Ordering.Greater }
+        }
+        if reverse {
+            if ord == Ordering.Less { Ordering.Greater }
+            else if ord == Ordering.Greater { Ordering.Less }
+            else { Ordering.Equal }
+        } else {
+            ord
+        }
+    })
+}
+
+pub fn render_entry(e: Entry, detail: bool, color: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if detail {
+        out.push_str(mode_str(e))
+        out.push_str(" ")
+        out.push_str(pad_left(human(e.size), 10u64))
+        out.push_str(" ")
+        out.push_str(date_str(e.modified_ns))
+        out.push_str(" ")
+    }
+    out.push_str(icon(e))
+    out.push_str(" ")
+    let code = if color { color_code(e) } else { "" }
+    if code.len() > 0u64 { out.push_str(code) }
+    out.push_str(e.name)
+    if e.kind == 1u8 { out.push_str("/") }
+    if code.len() > 0u64 { out.push_str("\u{1b}[0m") }
+    out.push_str("\n")
+    out.to_str() ?? ""
+}
+
+pub fn kind_code(kind: std.sys.FileKind) -> u8 {
+    match kind {
+        .Dir => 1u8,
+        .Symlink => 2u8,
+        .File => 0u8,
+        .Other => 3u8,
+    }
+}
+
+pub fn usage() -> str {
+    "bloodls 0.1.0 -- a tiny eza clone written in Blood\nusage: bloodls [OPTIONS] [PATH...]\n  -a            show hidden entries (names starting with .)\n  -l            long format: permissions, size, modified (UTC), name\n  --sort KEY    name (default, dirs first), size (largest first),\n                or date (newest first)\n  -r            reverse the sort order\n  --plain       no colors\n  -h, --help    this help\n  -V, --version version\nPaths default to the current directory. Colors follow the terminal\n(auto, honoring NO_COLOR) unless --plain is given.\n"
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let show_hidden = false
+        let detail = false
+        let reverse = false
+        let plain = false
+        let sort_by = "name"
+        let paths: Vec<str> = []
+        let only_paths = false
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a = args[ai].clone()
+            ai += 1u64
+            if only_paths {
+                paths.push(a.clone())
+            } else if a == "--" {
+                only_paths = true
+            } else if a == "--help" || a == "-h" {
+                std.sys.Stdio.write_out(usage())?
+                return
+            } else if a == "--version" || a == "-V" {
+                std.sys.Stdio.write_out("bloodls 0.1.0 (Blood 0.0.28)\n")?
+                return
+            } else if a == "--plain" {
+                plain = true
+            } else if a == "--sort" {
+                if ai >= args.len() {
+                    std.sys.Stdio.eprintln("bloodls: --sort needs name, size, or date")
+                    std.os.exit(2u8)
+                }
+                sort_by = args[ai].clone()
+                ai += 1u64
+            } else if a.starts_with("--sort=") {
+                sort_by = a[7u64..a.len()].clone()
+            } else if a.starts_with("-") && a.len() > 1u64 {
+                let bs: [u8] = a
+                let j: u64 = 1u64
+                while j < bs.len() {
+                    if bs[j] == 97u8 { show_hidden = true }
+                    else if bs[j] == 108u8 { detail = true }
+                    else if bs[j] == 114u8 { reverse = true }
+                    else {
+                        std.sys.Stdio.eprintln("bloodls: unknown flag ${a} (try --help)")
+                        std.os.exit(2u8)
+                    }
+                    j += 1u64
+                }
+            } else {
+                paths.push(a.clone())
+            }
+        }
+        if sort_by != "name" && sort_by != "size" && sort_by != "date" {
+            std.sys.Stdio.eprintln("bloodls: --sort must be name, size, or date")
+            std.os.exit(2u8)
+        }
+        let mode = std.sys.ColorMode.parse("auto") ?? .Auto
+        let color = !plain && std.sys.ColorMode.is_enabled(mode, 1i32)
+        if paths.len() == 0u64 { paths.push(".") }
+        let exit_code: u8 = 0u8
+        let pi: u64 = 0u64
+        while pi < paths.len() {
+            let path = paths[pi].clone()
+            pi += 1u64
+            let probe = try std.sys.Fs.lstat(path)
+            if probe is .Err(_) {
+                std.sys.Stdio.eprintln("bloodls: cannot access ${path}")
+                exit_code = 2u8
+                continue
+            }
+            let st = probe.ok() ?? std.sys.Stat {
+                kind: .Other, len: 0u64,
+                modified: std.time.Timestamp { ns: 0i64 },
+                inode: 0u64,
+            }
+            if paths.len() > 1u64 {
+                if pi > 1u64 { std.sys.Stdio.write_out("\n")? }
+                std.sys.Stdio.write_out("${path}:\n")?
+            }
+            let entries: Vec<Entry> = []
+            if st.kind != .Dir {
+                entries.push(Entry {
+                    name: path.clone(), kind: kind_code(st.kind),
+                    size: st.len, modified_ns: st.modified.ns, mode: st.mode,
+                })
+            } else {
+                let list_result = try std.sys.Fs.list(path)
+                if list_result is .Ok(list) {
+                    for e in list {
+                        if !show_hidden && e.name.starts_with(".") { continue }
+                        let child = std.path.join(path, e.name)
+                        let cst_result = try std.sys.Fs.lstat(child)
+                        if cst_result is .Ok(cst) {
+                            entries.push(Entry {
+                                name: e.name.clone(), kind: kind_code(cst.kind),
+                                size: cst.len, modified_ns: cst.modified.ns, mode: cst.mode,
+                            })
+                        } else {
+                            entries.push(Entry {
+                                name: e.name.clone(), kind: kind_code(e.kind),
+                                size: 0u64, modified_ns: 0i64, mode: 0u16,
+                            })
+                        }
+                    }
+                } else {
+                    std.sys.Stdio.eprintln("bloodls: cannot list ${path}")
+                    exit_code = 2u8
+                    continue
+                }
+            }
+            sort_entries(mut entries, sort_by, reverse)
+            let out = std.bytes.Bytes.new()
+            let ei: u64 = 0u64
+            while ei < entries.len() {
+                out.push_str(render_entry(entries[ei], detail, color))
+                ei += 1u64
+            }
+            std.sys.Stdio.write_out(out.view_of())?
+        }
+        if exit_code != 0u8 { std.os.exit(exit_code) }
+    }
+}
+
+test "human sizes and extension" {
+    assert human(0u64) == "0 B"
+    assert human(1536u64) == "1.5 KiB"
+    assert human(1048576u64) == "1.0 MiB"
+    assert extension("photo.PNG") == "png"
+    assert extension("archive.tar.gz") == "gz"
+    assert extension(".gitignore") == ""
+    assert extension("Makefile") == ""
+}
+
+test "mode string and icons" {
+    let dir = Entry { name: "src", kind: 1u8, size: 0u64, modified_ns: 0i64, mode: 493u16 }
+    assert mode_str(dir) == "drwxr-xr-x"
+    assert icon(dir) == "▸"
+    let img = Entry { name: "a.png", kind: 0u8, size: 10u64, modified_ns: 0i64, mode: 420u16 }
+    assert mode_str(img) == "-rw-r--r--"
+    assert icon(img) == "◧"
+    let link = Entry { name: "x", kind: 2u8, size: 3u64, modified_ns: 0i64, mode: 511u16 }
+    assert mode_str(link) == "lrwxrwxrwx"
+}
+
+test "sorting puts dirs first and size descending" {
+    let entries: Vec<Entry> = []
+    entries.push(Entry { name: "b.txt", kind: 0u8, size: 10u64, modified_ns: 5i64, mode: 420u16 })
+    entries.push(Entry { name: "zeta", kind: 1u8, size: 0u64, modified_ns: 9i64, mode: 493u16 })
+    entries.push(Entry { name: "a.txt", kind: 0u8, size: 99u64, modified_ns: 1i64, mode: 420u16 })
+    sort_entries(mut entries, "name", false)
+    assert entries[0].name == "zeta"
+    assert entries[1].name == "a.txt"
+    sort_entries(mut entries, "size", false)
+    assert entries[0].name == "a.txt"
+    assert entries[2].name == "zeta"
+    sort_entries(mut entries, "date", true)
+    assert entries[0].name == "a.txt"
+}
